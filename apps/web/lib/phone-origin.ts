@@ -105,7 +105,7 @@ async function limitedBody(body: ReadableStream<Uint8Array> | null, limit: numbe
 }
 
 export async function forwardPhoneRequest(request: Request, path: string, {
-  env = process.env, fetchImpl = fetch, now = () => Date.now(), timeoutMs = 6_000,
+  env = process.env, fetchImpl = fetch, now = () => Date.now(), timeoutMs = 18_000,
 }: {env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; now?: () => number; timeoutMs?: number} = {}) {
   const error = (status: number, code: string, message: string) => Response.json({code, message}, {
     status, headers: {'Cache-Control':'private, no-store', Vary:'Cookie'},

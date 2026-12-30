@@ -279,7 +279,8 @@ export class ApiError extends Error {
   }
 }
 
-export const AUTH_API_TIMEOUT_MS = 10_000;
+// Allow the phone proxy to return its own 18-second timeout response.
+export const AUTH_API_TIMEOUT_MS = 22_000;
 
 export function buildRequestInit(init: RequestInit = {}): RequestInit {
   const headers = new Headers(init.headers);
@@ -296,23 +297,27 @@ export function buildRequestInit(init: RequestInit = {}): RequestInit {
   };
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function api<T>(path: string, init?: RequestInit, authentication = false): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const timer = setTimeout(() => controller.abort(), AUTH_API_TIMEOUT_MS);
   const abort = () => controller.abort();
   init?.signal?.addEventListener('abort', abort, {once:true});
   if (init?.signal?.aborted) controller.abort();
   try {
-  const response = await fetch(`${API_BASE}${path}`, buildRequestInit({...init, signal:controller.signal}));
-  if (!response.ok) {
-    const body = await response.json().catch((): ApiErrorBody => ({
-      message: '요청을 처리하지 못했습니다.',
-    }));
-    throw new ApiError(response.status, body as ApiErrorBody);
-  }
-  return response.json() as Promise<T>;
+    const response = await fetch(`${API_BASE}${path}`, buildRequestInit({...init, signal:controller.signal}));
+    if (!response.ok) {
+      const body = await response.json().catch((): ApiErrorBody => ({
+        message: '요청을 처리하지 못했습니다.',
+      }));
+      throw new ApiError(response.status, body as ApiErrorBody);
+    }
+    return await response.json() as T;
   } catch (error) {
-    if (controller.signal.aborted) throw new ApiError(408, {code:'API_REQUEST_TIMEOUT',message:'서버 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.'});
+    if (controller.signal.aborted) {
+      throw new ApiError(408, authentication
+        ? {code:'WEB_AUTH_REQUEST_TIMEOUT', message:'인증 서버 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.'}
+        : {code:'API_REQUEST_TIMEOUT', message:'서버 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.'});
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -320,22 +325,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
-async function authApi<T>(path: string, init?: RequestInit): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), AUTH_API_TIMEOUT_MS);
-  try {
-    return await api<T>(path, { ...init, signal: controller.signal });
-  } catch (error) {
-    if (controller.signal.aborted) {
-      throw new ApiError(408, {
-        code: 'WEB_AUTH_REQUEST_TIMEOUT',
-        message: '인증 서버 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요.',
-      });
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
+function authApi<T>(path: string, init?: RequestInit): Promise<T> {
+  return api<T>(path, init, true);
 }
 
 export const getNotices = () =>

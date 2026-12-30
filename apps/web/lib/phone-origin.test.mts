@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPhoneOriginLease,verifyPhoneOriginLease,forwardPhoneRequest as rawForwardPhoneRequest,publicPhonePath,createPhoneOriginProof} from './phone-origin.ts';
+import {completeDeviceAuth, getPortalDashboard} from './api.ts';
 
 const key = 'synthetic-routing-secret-for-isolated-tests-only';
 const now = Date.parse('2026-11-10T00:00:00Z');
@@ -106,6 +107,42 @@ test('oversized browser request is refused before calling the game API',async()=
 test('connection timeout aborts remote work and returns an explicit error',async()=>{
   let aborted=false;const started=Date.now();const response=await forwardPhoneRequest(request(),'/api/portal/dashboard',{env,timeoutMs:30,fetchImpl:async(_url,options)=>new Promise((_resolve,reject)=>options?.signal?.addEventListener('abort',()=>{aborted=true;reject(Error('aborted'))},{once:true}))});
   assert.equal(response.status,503);assert(aborted);assert(Date.now()-started<500);
+});
+
+test('browser login and dashboard allow the verified relay to take 13 seconds', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let forwarded = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const path = new URL(url, 'https://iris-homepage-web.vercel.app').pathname;
+    const fetchImpl: typeof fetch = async (url, config) => {
+      const target = new URL(String(url));
+      if (target.href === env.PHONE_ORIGIN_LEASE_URL) return Response.json(record());
+      assert.equal(config?.signal?.aborted, false);
+      if (target.pathname === '/api/connection-proof') {
+        assert.equal(new Headers(config?.headers).get('cookie'), null);
+        assert.equal(config?.body, undefined);
+        t.mock.timers.tick(7000);
+        assert.equal(config?.signal?.aborted, false);
+        return Response.json(createPhoneOriginProof(target.origin, 'synthetic-instance-001', target.searchParams.get('challenge')!, key));
+      }
+      t.mock.timers.tick(6000);
+      assert.equal(config?.signal?.aborted, false);
+      assert.equal(target.pathname, path);
+      if (path === '/api/auth/device/complete') {
+        assert.deepEqual(JSON.parse(Buffer.from(config?.body as Uint8Array).toString()), {
+          requestId:'synthetic-request', deviceSecret:'synthetic-device',
+        });
+      }
+      forwarded++;
+      return Response.json(path === '/api/auth/device/complete'
+        ? {authenticated:true, botUid:'P00000001'}
+        : {user:{uid:'P00000001'}});
+    };
+    return rawForwardPhoneRequest(request(path, options), path, {env, now:()=>now, fetchImpl});
+  });
+  assert.deepEqual(await completeDeviceAuth('synthetic-request', 'synthetic-device'), {authenticated:true, botUid:'P00000001'});
+  assert.deepEqual(await getPortalDashboard(), {user:{uid:'P00000001'}});
+  assert.equal(forwarded, 2);
 });
 
 test('unproved or reassigned tunnel never receives a browser cookie or request body',async()=>{
