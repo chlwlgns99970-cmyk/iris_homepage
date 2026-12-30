@@ -227,3 +227,66 @@ test('cancelled request with cached lease does not forward credentials or retry'
   assert.equal((await f.call({method:'POST',body:'private-code',signal:cancelled.signal})).status,503);
   assert.equal(f.counts().upstream,1);
 });
+
+test('preferred route proves the exact host on each call and falls back only before private forwarding', async t => {
+  const host = 'iris-relay.example.invalid';
+  const preferredOrigin = 'https://' + host;
+  const preferredKey = 'separate-synthetic-preferred-route-secret';
+  const preferredLease = 'https://synthetic.public.blob.vercel-storage.com/routing/phone-origin-iwinv.json';
+  const configured = {...env, PHONE_PREFERRED_HOST:host, PHONE_PREFERRED_LEASE_SECRET:preferredKey, PHONE_PREFERRED_LEASE_URL:preferredLease};
+  const sent: string[] = [];
+  const challenges = new Set<string>();
+  let fault = '';
+  const fetchImpl: typeof fetch = async (value, options) => {
+    const url = new URL(String(value));
+    const preferred = url.origin === preferredOrigin;
+    const headers = new Headers(options?.headers);
+    if (url.href === preferredLease) {
+      return Response.json(createPhoneOriginLease(preferredOrigin, preferredKey, 'synthetic-instance-002',
+        fault === 'expired' ? now - 7200001 : now, host));
+    }
+    if (url.href === env.PHONE_ORIGIN_LEASE_URL) return Response.json(record());
+    if (url.pathname === '/api/connection-proof') {
+      assert.equal(headers.get('cookie'), null);
+      assert.equal(options?.body, undefined);
+      const challenge = url.searchParams.get('challenge')!;
+      if (preferred) {
+        if (fault === 'timeout') {
+          const signal = options?.signal;
+          assert(signal);
+          setTimeout(() => {}, 2501);
+          t.mock.timers.tick(2501);
+          assert(signal.aborted);
+          throw new DOMException('aborted','AbortError');
+        }
+        challenges.add(challenge);
+        return Response.json(createPhoneOriginProof(preferredOrigin, 'synthetic-instance-002',
+          fault === 'proof' ? '0'.repeat(64) : challenge, preferredKey, host));
+      }
+      return Response.json(createPhoneOriginProof(origin, 'synthetic-instance-001', challenge, key));
+    }
+    sent.push(url.origin);
+    assert.equal(headers.get('cookie'),'session=synthetic');
+    assert.equal(Buffer.from(options?.body as Uint8Array).toString(),'{}');
+    if (preferred && fault === 'after-send') throw new Error('synthetic response lost');
+    return Response.json({authenticated:true});
+  };
+  const call = (settings = configured) => rawForwardPhoneRequest(request('/api/auth/device/complete', {
+    method:'POST', headers:{cookie:'session=synthetic'}, body:'{}',
+  }), '/api/auth/device/complete', {env:settings, now:()=>now, fetchImpl});
+  assert.equal((await call()).status,200);
+  assert.equal((await call()).status,200);
+  assert.equal(challenges.size,2);
+  fault = 'proof';
+  assert.equal((await call()).status,200);
+  fault = 'expired';
+  assert.equal((await call()).status,200);
+  fault = '';
+  assert.equal((await call({...configured, PHONE_PREFERRED_HOST:'another.example.invalid'})).status,200);
+  fault = 'after-send';
+  assert.equal((await call()).status,503);
+  t.mock.timers.enable({apis:['setTimeout']});
+  fault = 'timeout';
+  assert.equal((await call()).status,200);
+  assert.deepEqual(sent,[preferredOrigin,preferredOrigin,origin,origin,origin,preferredOrigin,origin]);
+});

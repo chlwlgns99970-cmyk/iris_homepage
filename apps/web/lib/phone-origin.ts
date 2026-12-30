@@ -12,11 +12,15 @@ export type PhoneOriginLease = {
   mac: string;
 };
 
-export function relayOrigin(value: string) {
+export function relayOrigin(value: string, exactHost?: string) {
   const url = new URL(value);
+  const hostAllowed = exactHost === undefined
+    ? /^[a-z0-9]{6,63}(?:\.app)?\.lhr\.life$/.test(url.hostname)
+    : /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(exactHost)
+      && url.hostname === exactHost;
   if (url.protocol !== 'https:' || url.port || url.username || url.password
     || url.pathname !== '/' || url.search || url.hash
-    || !/^[a-z0-9]{6,63}(?:\.app)?\.lhr\.life$/.test(url.hostname)) {
+    || !hostAllowed) {
     throw new Error('PHONE_ORIGIN_REJECTED');
   }
   return url.origin;
@@ -31,16 +35,16 @@ function payload(lease: Omit<PhoneOriginLease, 'mac'>) {
   return JSON.stringify([lease.version, lease.origin, lease.issuedAt, lease.expiresAt, lease.instanceId]);
 }
 
-export function createPhoneOriginLease(origin: string, key: string, instanceId: string, now = Date.now()): PhoneOriginLease {
+export function createPhoneOriginLease(origin: string, key: string, instanceId: string, now = Date.now(), exactHost?: string): PhoneOriginLease {
   if (!/^[a-zA-Z0-9-]{16,80}$/.test(instanceId)) throw new Error('PHONE_LEASE_INSTANCE_INVALID');
   const record: Omit<PhoneOriginLease, 'mac'> = {
-    version: 1, origin: relayOrigin(origin), instanceId,
+    version: 1, origin: relayOrigin(origin, exactHost), instanceId,
     issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + PHONE_LEASE_DURATION_MS).toISOString(),
   };
   return {...record, mac: createHmac('sha256', signingKey(key)).update(payload(record)).digest('hex')};
 }
 
-export function verifyPhoneOriginLease(input: unknown, key: string, now = Date.now()): PhoneOriginLease {
+export function verifyPhoneOriginLease(input: unknown, key: string, now = Date.now(), exactHost?: string): PhoneOriginLease {
   if (!input || typeof input !== 'object') throw new Error('PHONE_LEASE_INVALID');
   const record = input as PhoneOriginLease;
   if (Object.keys(record).sort().join(',') !== 'expiresAt,instanceId,issuedAt,mac,origin,version'
@@ -51,26 +55,26 @@ export function verifyPhoneOriginLease(input: unknown, key: string, now = Date.n
   const issued = Date.parse(record.issuedAt), expiry = Date.parse(record.expiresAt);
   if (!Number.isFinite(issued) || !Number.isFinite(expiry) || issued > now + 30_000
     || expiry <= now || expiry - issued !== PHONE_LEASE_DURATION_MS) throw new Error('PHONE_LEASE_EXPIRED');
-  if (record.origin !== relayOrigin(record.origin)) throw new Error('PHONE_ORIGIN_REJECTED');
+  if (record.origin !== relayOrigin(record.origin, exactHost)) throw new Error('PHONE_ORIGIN_REJECTED');
   const expected = createHmac('sha256', signingKey(key)).update(payload(record)).digest();
   if (!timingSafeEqual(expected, Buffer.from(record.mac, 'hex'))) throw new Error('PHONE_LEASE_SIGNATURE_INVALID');
   return record;
 }
 
-export function createPhoneOriginProof(origin: string, instanceId: string, challenge: string, key: string) {
+export function createPhoneOriginProof(origin: string, instanceId: string, challenge: string, key: string, exactHost?: string) {
   if (!/^[a-f0-9]{64}$/.test(challenge) || !/^[a-zA-Z0-9-]{16,80}$/.test(instanceId)) throw new Error('PHONE_PROOF_INVALID');
-  const record = {origin:relayOrigin(origin),instanceId,challenge};
+  const record = {origin:relayOrigin(origin, exactHost),instanceId,challenge};
   const mac = createHmac('sha256',signingKey(key)).update(JSON.stringify(['iris-web-origin-proof-v1',record.origin,instanceId,challenge])).digest('hex');
   return {...record,mac};
 }
 
-export function verifyPhoneOriginProof(value: unknown, lease: PhoneOriginLease, challenge: string, key: string) {
+export function verifyPhoneOriginProof(value: unknown, lease: PhoneOriginLease, challenge: string, key: string, exactHost?: string) {
   if (!value || typeof value !== 'object') throw new Error('PHONE_PROOF_INVALID');
   const proof = value as ReturnType<typeof createPhoneOriginProof>;
   if (Object.keys(proof).sort().join(',') !== 'challenge,instanceId,mac,origin'
     || proof.origin !== lease.origin || proof.instanceId !== lease.instanceId || proof.challenge !== challenge
     || typeof proof.mac !== 'string' || !/^[a-f0-9]{64}$/.test(proof.mac)) throw new Error('PHONE_PROOF_INVALID');
-  const expected = createPhoneOriginProof(lease.origin,lease.instanceId,challenge,key);
+  const expected = createPhoneOriginProof(lease.origin,lease.instanceId,challenge,key,exactHost);
   if (!timingSafeEqual(Buffer.from(expected.mac,'hex'),Buffer.from(proof.mac,'hex'))) throw new Error('PHONE_PROOF_INVALID');
 }
 
@@ -104,6 +108,51 @@ async function limitedBody(body: ReadableStream<Uint8Array> | null, limit: numbe
   } finally { signal.removeEventListener('abort', abort); reader.releaseLock(); }
 }
 
+async function provePhoneOrigin(lease: PhoneOriginLease, secret: string, fetchImpl: typeof fetch, signal: AbortSignal, exactHost?: string) {
+  const challenge = randomBytes(32).toString('hex');
+  const response = await fetchImpl(lease.origin + '/api/connection-proof?challenge=' + challenge, {
+    headers:{Accept:'application/json'}, cache:'no-store', redirect:'error', signal,
+  });
+  if (!response.ok) throw new Error('PHONE_PROOF_UNAVAILABLE');
+  const proof = JSON.parse((await limitedBody(response.body, 8192, signal)).toString('utf8'));
+  verifyPhoneOriginProof(proof, lease, challenge, secret, exactHost);
+}
+
+async function preferredPhoneOrigin(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, now: () => number,
+  controller: AbortController, timings: Record<string, number>) {
+  const host = env.PHONE_PREFERRED_HOST;
+  if (host === undefined) return;
+  const proofController = new AbortController();
+  const timer = setTimeout(() => proofController.abort(), 2500);
+  const signal = AbortSignal.any([controller.signal, proofController.signal]);
+  try {
+    const expectedOrigin = relayOrigin('https://' + host, host);
+    const secret = signingKey(env.PHONE_PREFERRED_LEASE_SECRET || '');
+    const leaseUrl = new URL(env.PHONE_PREFERRED_LEASE_URL || '');
+    if (leaseUrl.origin !== 'https://' + leaseUrl.hostname || leaseUrl.username || leaseUrl.password
+      || !/^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/.test(leaseUrl.hostname)
+      || leaseUrl.pathname !== '/routing/phone-origin-iwinv.json' || leaseUrl.search || leaseUrl.hash) {
+      throw new Error('PHONE_LEASE_NOT_CONFIGURED');
+    }
+    let started = performance.now();
+    const response = await fetchImpl(leaseUrl, {cache:'no-store', redirect:'error', signal});
+    if (!response.ok) throw new Error('PHONE_LEASE_UNAVAILABLE');
+    const metadata = JSON.parse((await limitedBody(response.body, 8192, signal)).toString('utf8'));
+    const lease = verifyPhoneOriginLease(metadata, secret, now(), host);
+    if (lease.origin !== expectedOrigin) throw new Error('PHONE_ORIGIN_REJECTED');
+    timings.preferredLease = performance.now() - started;
+    started = performance.now();
+    await provePhoneOrigin(lease, secret, fetchImpl, signal, host);
+    timings.preferredProof = performance.now() - started;
+    return lease;
+  } catch {
+    // No browser credentials or API request have left the proxy at this point.
+    console.warn('preferred_phone_portal_unavailable');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function forwardPhoneRequest(request: Request, path: string, {
   env = process.env, fetchImpl = fetch, now = () => Date.now(), timeoutMs = 18_000,
 }: {env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; now?: () => number; timeoutMs?: number} = {}) {
@@ -120,43 +169,43 @@ export async function forwardPhoneRequest(request: Request, path: string, {
   request.signal.addEventListener('abort', cancel, {once: true});
   if (request.signal.aborted) controller.abort();
   try {
-    const leaseUrl = new URL(env.PHONE_ORIGIN_LEASE_URL || '');
-    if (leaseUrl.protocol !== 'https:' || leaseUrl.port || leaseUrl.username || leaseUrl.password
-      || !/^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/.test(leaseUrl.hostname)
-      || leaseUrl.pathname !== '/routing/phone-origin.json' || leaseUrl.search || leaseUrl.hash) {
-      throw new Error('PHONE_LEASE_NOT_CONFIGURED');
-    }
-    stage = 'connection_metadata';
+    const preferred = await preferredPhoneOrigin(env, fetchImpl, now, controller, timings);
+    let lease = preferred;
     let started = performance.now();
-    const secret = env.PHONE_ORIGIN_LEASE_SECRET || '';
-    const cached = cachedLease;
-    let lease: PhoneOriginLease;
-    if (cached && cached.url === leaseUrl.href && cached.secret === secret && cached.fetchImpl === fetchImpl
-      && now() >= cached.receivedAt && now() - cached.receivedAt < LEASE_CACHE_MS) {
-      lease = verifyPhoneOriginLease(cached.lease, secret, now());
-    } else {
-      cachedLease = undefined;
-      const metadata = await fetchImpl(leaseUrl, {cache:'no-store', redirect:'error', signal:controller.signal});
-      if (!metadata.ok) throw new Error('PHONE_LEASE_UNAVAILABLE');
-      const leaseBytes = await limitedBody(metadata.body, 8_192, controller.signal);
-      lease = verifyPhoneOriginLease(JSON.parse(leaseBytes.toString('utf8')), secret, now());
-      cachedLease = {url:leaseUrl.href, secret, fetchImpl, receivedAt:now(), lease:Object.freeze(lease)};
+    if (!lease) {
+      const leaseUrl = new URL(env.PHONE_ORIGIN_LEASE_URL || '');
+      if (leaseUrl.protocol !== 'https:' || leaseUrl.port || leaseUrl.username || leaseUrl.password
+        || !/^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/.test(leaseUrl.hostname)
+        || leaseUrl.pathname !== '/routing/phone-origin.json' || leaseUrl.search || leaseUrl.hash) {
+        throw new Error('PHONE_LEASE_NOT_CONFIGURED');
+      }
+      stage = 'connection_metadata';
+      started = performance.now();
+      const secret = env.PHONE_ORIGIN_LEASE_SECRET || '';
+      const cached = cachedLease;
+      if (cached && cached.url === leaseUrl.href && cached.secret === secret && cached.fetchImpl === fetchImpl
+        && now() >= cached.receivedAt && now() - cached.receivedAt < LEASE_CACHE_MS) {
+        lease = verifyPhoneOriginLease(cached.lease, secret, now());
+      } else {
+        cachedLease = undefined;
+        const metadata = await fetchImpl(leaseUrl, {cache:'no-store', redirect:'error', signal:controller.signal});
+        if (!metadata.ok) throw new Error('PHONE_LEASE_UNAVAILABLE');
+        const leaseBytes = await limitedBody(metadata.body, 8_192, controller.signal);
+        lease = verifyPhoneOriginLease(JSON.parse(leaseBytes.toString('utf8')), secret, now());
+        cachedLease = {url:leaseUrl.href, secret, fetchImpl, receivedAt:now(), lease:Object.freeze(lease)};
+      }
+      timings.lease = performance.now() - started;
     }
-    timings.lease = performance.now() - started;
     stage = 'request_body';
     const body = await limitedBody(request.body, 16_384, controller.signal);
     // A signed URL alone cannot prove a rotating free hostname still reaches this phone.
     // Check a fresh challenge against this exact relay instance before sending any cookie/body.
-    stage = 'phone_identity';
-    started = performance.now();
-    const challenge = randomBytes(32).toString('hex');
-    const proof = await fetchImpl(lease.origin + '/api/connection-proof?challenge=' + challenge, {
-      headers:{Accept:'application/json'},cache:'no-store',redirect:'error',signal:controller.signal,
-    });
-    if (!proof.ok) throw new Error('PHONE_PROOF_UNAVAILABLE');
-    verifyPhoneOriginProof(JSON.parse((await limitedBody(proof.body,8192,controller.signal)).toString('utf8')),
-      lease,challenge,env.PHONE_ORIGIN_LEASE_SECRET || '');
-    timings.proof = performance.now() - started;
+    if (!preferred) {
+      stage = 'phone_identity';
+      started = performance.now();
+      await provePhoneOrigin(lease, env.PHONE_ORIGIN_LEASE_SECRET || '', fetchImpl, controller.signal);
+      timings.proof = performance.now() - started;
+    }
     const query = new URL(request.url).search;
     const headers = new Headers({Accept:'application/json'});
     // Never forward arbitrary browser/server credentials or internal API headers.
