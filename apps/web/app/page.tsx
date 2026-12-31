@@ -33,7 +33,7 @@ import {
 } from '@/lib/character-image';
 import {
   EQUIPMENT_MOBILE_SYSTEMS,
-  GROWTH_MOBILE_SYSTEMS,
+  mobileGrowthSystems,
   stableMobileSystems,
 } from '@/lib/mobile-system-menu';
 import { shouldRefreshDashboard } from '@/lib/dashboard-refresh';
@@ -365,7 +365,7 @@ function MobileDashboard({
     [dashboard],
   );
   const growthSystems = useMemo(
-    () => stableMobileSystems(dashboard?.systems, GROWTH_MOBILE_SYSTEMS),
+    () => mobileGrowthSystems(dashboard?.systems),
     [dashboard],
   );
   const activeTabDefinition = mobileTabs.find((tab) => tab.id === activeTab) ?? mobileTabs[0];

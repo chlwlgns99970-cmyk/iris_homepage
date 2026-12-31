@@ -44,3 +44,14 @@ export function stableMobileSystems(
   const byId = new Map((systems ?? []).map((system) => [system.id, system]));
   return definitions.map((definition) => byId.get(definition.id) ?? emptySystem(definition));
 }
+
+const JANUARY_SYSTEM_IDS = ['bank', 'mission-daily', 'mission-weekly', 'mission-monthly'];
+
+export function mobileGrowthSystems(systems: readonly PortalSystem[] | undefined): PortalSystem[] {
+  const current = new Map(systems?.map((system) => [system.id, system]));
+  const january = JANUARY_SYSTEM_IDS.flatMap((id) => {
+    const system = current.get(id);
+    return system ? [system] : [];
+  });
+  return [...stableMobileSystems(systems, GROWTH_MOBILE_SYSTEMS), ...january];
+}

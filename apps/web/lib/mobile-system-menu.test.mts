@@ -4,6 +4,7 @@ import type { PortalSystem } from './api.ts';
 import {
   EQUIPMENT_MOBILE_SYSTEMS,
   GROWTH_MOBILE_SYSTEMS,
+  mobileGrowthSystems,
   stableMobileSystems,
 } from './mobile-system-menu.ts';
 
@@ -54,4 +55,14 @@ test('growth menu count and source remain stable across repeated selections', ()
   assert.deepEqual(source, before);
   assert.equal(GROWTH_MOBILE_SYSTEMS[0].id, 'anniversary');
   assert.equal(GROWTH_MOBILE_SYSTEMS[0].command, '/내정보');
+});
+
+test('mobile growth shows January data only for systems supplied by the authenticated dashboard', () => {
+  const januaryIds = ['bank', 'mission-daily', 'mission-weekly', 'mission-monthly'];
+  assert.deepEqual(mobileGrowthSystems(undefined).map(({ id }) => id), GROWTH_MOBILE_SYSTEMS.map(({ id }) => id));
+  const systems = januaryIds.map((id) => system(id, id)).reverse();
+  const before = structuredClone(systems);
+  assert.deepEqual(mobileGrowthSystems(systems).slice(-4).map(({ id }) => id), januaryIds);
+  assert.deepEqual(mobileGrowthSystems([systems[0]]).slice(-1), [systems[0]]);
+  assert.deepEqual(systems, before);
 });
