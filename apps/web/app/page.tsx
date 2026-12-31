@@ -91,6 +91,22 @@ export default function Home() {
   const authenticatedBotUid = auth.status === 'authenticated' ? auth.botUid : null;
 
   useEffect(() => {
+    function selectLinkedTab() {
+      if (!window.matchMedia('(max-width: 768px)').matches) return;
+      const hash = window.location.hash;
+      if (hash === '#dashboard') setMobileTab('growth');
+      else if (hash === '#ranking') setMobileTab('rankings');
+      else if (hash === '#characters' || hash === '#gallery') setMobileTab('characters');
+    }
+    const initial = window.requestAnimationFrame(selectLinkedTab);
+    window.addEventListener('hashchange', selectLinkedTab);
+    return () => {
+      window.cancelAnimationFrame(initial);
+      window.removeEventListener('hashchange', selectLinkedTab);
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     getCurrentAuth()
       .then((result) => {
@@ -198,7 +214,7 @@ export default function Home() {
       <main id="home">
         {auth.status === 'error' && <p className="policy-box" role="alert">로그인 서버에 연결하지 못했습니다. 계정이 없다는 뜻은 아닙니다. 잠시 후 다시 확인해 주세요.</p>}
         <div className="desktop-home">
-          <WorldHero authenticated={auth.status === 'authenticated'} />
+          <WorldHero authenticated={auth.status === 'authenticated'} dashboard={dashboard} />
           <DashboardSection
             auth={auth}
             state={dashboard}
@@ -263,6 +279,7 @@ function Header({ auth, menuOpen, closeMenu, toggleMenu, signOut, selectMobileTa
         <a href="#characters" onClick={(event) => navigate(event, 'characters')}>내 캐릭터</a>
         <a href="#gallery" onClick={(event) => navigate(event, 'characters')}>일러스트</a>
         <a href="#ranking" onClick={(event) => navigate(event, 'rankings')}>랭킹</a>
+        <Link href="/updates" onClick={closeMenu}>업데이트</Link>
         <Link href="/membership" onClick={closeMenu}>멤버십</Link>
       </nav>
       {auth.status === 'authenticated' ? (
@@ -276,7 +293,13 @@ function Header({ auth, menuOpen, closeMenu, toggleMenu, signOut, selectMobileTa
   );
 }
 
-function WorldHero({ authenticated }: { authenticated: boolean }) {
+function WorldHero({ authenticated, dashboard }: { authenticated: boolean; dashboard: DashboardState }) {
+  const dataStatus = dashboard.status === 'success' ? '조회 완료'
+    : !authenticated ? '인증 후 제공'
+    : dashboard.status === 'error' ? '조회 실패'
+    : dashboard.status === 'not-found' ? '캐릭터 없음'
+    : dashboard.status === 'unconfigured' ? '연결 대기'
+    : '확인 중';
   return (
     <section className="world-hero" aria-label="나테베 RPG 메인 이미지">
       <Image className="world-hero-image" src="/assets/rpg-world-main.webp" alt="전사, 궁수, 마법사가 함께 서 있는 나테베 RPG 세계관 일러스트" fill priority sizes="100vw" />
@@ -294,9 +317,9 @@ function WorldHero({ authenticated }: { authenticated: boolean }) {
       </div>
       <div className="world-status">
         <div><small>웹 인증</small><b><i /> {authenticated ? '연결됨' : '로그인 필요'}</b></div>
-        <div><small>게임 데이터</small><b>{authenticated ? '확인 중' : '인증 후 제공'}</b></div>
-        <div><small>레이드</small><b>API 연동 준비</b></div>
-        <div><small>시즌</small><b>API 연동 준비</b></div>
+        <div><small>게임 데이터</small><b>{dataStatus}</b></div>
+        <div><small>레이드</small><b>진행 현황 조회</b></div>
+        <div><small>시즌</small><b>현재·이전 순위 조회</b></div>
       </div>
     </section>
   );

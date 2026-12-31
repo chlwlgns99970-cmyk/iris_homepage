@@ -19,6 +19,7 @@ export function SiteFooter({ className = '', compact = false, showSectionLinks =
         <Link href="/#characters">내 캐릭터</Link>
         <Link href="/#gallery">일러스트</Link>
         <Link href="/#ranking">랭킹</Link>
+        <Link href="/updates">업데이트</Link>
         <Link href="/membership">멤버십</Link>
       </>}
       <Link className="footer-legal-link" href="/privacy">개인정보처리방침</Link>

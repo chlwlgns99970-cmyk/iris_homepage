@@ -18,7 +18,7 @@ export const GROWTH_MOBILE_SYSTEMS: readonly MobileSystemDefinition[] = Object.f
   { id: 'profile', icon: '👤', title: '내정보', command: '/내정보' },
   { id: 'attendance', icon: '📅', title: '출석', command: '/출석' },
   { id: 'boss', icon: '🐲', title: '일일 보스', command: '/보스' },
-  { id: 'weekly-boss', icon: '🐉', title: '주간 보스', command: '/주간보스' },
+  { id: 'weekly-boss', icon: '🐉', title: '주간 보스', command: '/보스' },
   { id: 'raid', icon: '🔥', title: '100단계 레이드', command: '/레이드' },
   { id: 'tower', icon: '🗼', title: '시련의 탑', command: '/탑' },
   { id: 'palace', icon: '🏛️', title: '왕궁', command: '/왕궁' },
