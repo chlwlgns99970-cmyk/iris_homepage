@@ -31,6 +31,12 @@ function signingKey(key: string) {
   return key;
 }
 
+export function deriveIwinvLeaseKey(existingKey: string) {
+  return createHmac('sha256', signingKey(existingKey))
+    .update('iris-web/relay/iris-relay.originstudio.co.kr/v1')
+    .digest('base64url');
+}
+
 function payload(lease: Omit<PhoneOriginLease, 'mac'>) {
   return JSON.stringify([lease.version, lease.origin, lease.issuedAt, lease.expiresAt, lease.instanceId]);
 }
@@ -127,13 +133,15 @@ async function preferredPhoneOrigin(env: NodeJS.ProcessEnv, fetchImpl: typeof fe
   const signal = AbortSignal.any([controller.signal, proofController.signal]);
   try {
     const expectedOrigin = relayOrigin('https://' + host, host);
-    const secret = signingKey(env.PHONE_PREFERRED_LEASE_SECRET || '');
-    const leaseUrl = new URL(env.PHONE_PREFERRED_LEASE_URL || '');
+    const secret = deriveIwinvLeaseKey(env.PHONE_ORIGIN_LEASE_SECRET || '');
+    const leaseUrl = new URL(env.PHONE_ORIGIN_LEASE_URL || '');
+    if (leaseUrl.pathname !== '/routing/phone-origin.json') throw new Error('PHONE_LEASE_NOT_CONFIGURED');
     if (leaseUrl.origin !== 'https://' + leaseUrl.hostname || leaseUrl.username || leaseUrl.password
       || !/^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/.test(leaseUrl.hostname)
-      || leaseUrl.pathname !== '/routing/phone-origin-iwinv.json' || leaseUrl.search || leaseUrl.hash) {
+      || leaseUrl.search || leaseUrl.hash) {
       throw new Error('PHONE_LEASE_NOT_CONFIGURED');
     }
+    leaseUrl.pathname = '/routing/phone-origin-iwinv.json';
     let started = performance.now();
     const response = await fetchImpl(leaseUrl, {cache:'no-store', redirect:'error', signal});
     if (!response.ok) throw new Error('PHONE_LEASE_UNAVAILABLE');

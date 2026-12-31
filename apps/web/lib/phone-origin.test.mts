@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPhoneOriginLease,verifyPhoneOriginLease,forwardPhoneRequest as rawForwardPhoneRequest,publicPhonePath,createPhoneOriginProof} from './phone-origin.ts';
 import {completeDeviceAuth, getPortalDashboard} from './api.ts';
+import {deriveIwinvLeaseKey} from './phone-origin.ts';
 
 const key = 'synthetic-routing-secret-for-isolated-tests-only';
 const now = Date.parse('2026-11-10T00:00:00Z');
@@ -231,9 +232,10 @@ test('cancelled request with cached lease does not forward credentials or retry'
 test('preferred route proves the exact host on each call and falls back only before private forwarding', async t => {
   const host = 'iris-relay.example.invalid';
   const preferredOrigin = 'https://' + host;
-  const preferredKey = 'separate-synthetic-preferred-route-secret';
+  const preferredKey = deriveIwinvLeaseKey(key);
+  assert.notEqual(preferredKey, key);
   const preferredLease = 'https://synthetic.public.blob.vercel-storage.com/routing/phone-origin-iwinv.json';
-  const configured = {...env, PHONE_PREFERRED_HOST:host, PHONE_PREFERRED_LEASE_SECRET:preferredKey, PHONE_PREFERRED_LEASE_URL:preferredLease};
+  const configured = {...env, PHONE_PREFERRED_HOST:host};
   const sent: string[] = [];
   const challenges = new Set<string>();
   let fault = '';
